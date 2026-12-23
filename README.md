@@ -1,8 +1,39 @@
-# Minisforum M2: both fan speeds and Linux sensors
+# Minisforum M2 · Why the fan starts every few minutes
 
-**The M2 has two tachometers.** Neither appeared in the stock sensor list on this unit. The [included read-only driver](m2-hwmon/minisforum_m2.c) exposes them through Linux hwmon, together with the embedded controller (EC) temperature. It doesn't take over cooling.
+I disabled Turbo Boost. The CPU package peaked at just **45°C**, but the blower still started **three times in 288 seconds**. Each time, the embedded controller (EC) had reached **40°C**.
 
-Test unit: Intel Core Ultra 7 356H, DMI product `M2`, board `PTBNB` V1.1, BIOS `PB19V1.14`, EC 1.06 (DMI `1.6`), Linux 7.3.8. The readings below describe that combination, not other Minisforum models.
+![Measured EC and package temperature above fan RPM. Three starts with Turbo off, at 15, 102 and 206 seconds.](docs/turbo-off.svg)
+
+The M2 has two fans and one control temperature. The bottom blower starts at **40°C**, the upper SSD/RAM fan at **60°C**. Neither tachometer appeared in the stock sensor list. The [Linux hwmon driver](m2-hwmon/minisforum_m2.c) exposes both and the EC temperature without taking control away from firmware.
+
+**Test unit:** Intel Core Ultra 7 356H, DMI product `M2`, board `PTBNB` V1.1, BIOS `PB19V1.14`, EC 1.06 (DMI `1.6`), Linux 7.3.8. The readings below describe that combination, not other Minisforum models.
+
+| Question | Evidence and tools |
+| --- | --- |
+| Which fan am I hearing? | [Install the driver](#add-the-missing-fan-readings) · [record a trace](#measure-your-own-machine) |
+| How did we find the tachometers? | [ACPI registers, firmware tables and physical fan identification](docs/embedded-controller.md) |
+| Would a slower, always-on fan help? | [Threshold changes, startup boost and the 1,925 RPM trial](docs/experiments.md) |
+| What else can I monitor? | [Panther Lake PMT, Xe, NPU, storage, energy and package idle](docs/telemetry.md) |
+
+## Reproduce the chart's numbers without an M2
+
+From the repository root, with Python 3.9+ and no dependencies:
+
+```bash
+python3 fantrace.py report data/turbo-on.csv data/turbo-off.csv data/turbo-restored.csv
+```
+
+The [middle recording](data/turbo-off.csv) gives:
+
+```text
+289 samples, 288.0s, 0 gaps
+EC 37–40°C, package peak 45°C
+CPU: 3 starts, 73.0s spinning, running median 1923 RPM
+  15.000s@40°C, 102.000s@40°C, 206.000s@40°C
+SSD/RAM: 0 starts, 0.0s spinning, running median n/a
+```
+
+These are three separate windows of normal work, not the same workload replayed. [What the comparison rules out](docs/experiments.md) matters more than a difference of a few seconds.
 
 ## Take a snapshot
 
@@ -22,7 +53,7 @@ Skip this section if `minisforum_m2` is already listed. Check the snapshot again
 
 The module uses the kernel ACPI EC read API. Each tachometer is a big-endian byte pair. The driver rereads the high byte to catch rollover and returns an error after repeated inconsistent reads. It registers two fan inputs and one temperature, all read-only. Source: [C driver](m2-hwmon/minisforum_m2.c), [Kbuild](m2-hwmon/Kbuild), [GPL-2.0-only](COPYING.driver).
 
-A kernel module runs with kernel privileges. Review it first. On a distribution with a compiler, make and an [external-module build tree](https://docs.kernel.org/kbuild/modules.html) matching the running kernel, build from the repository root as an ordinary user:
+The build here was tested on Linux 7.3.8, not older hwmon APIs. A kernel module runs with kernel privileges. Review it first. On a distribution with a compiler, make and an [external-module build tree](https://docs.kernel.org/kbuild/modules.html) matching the running kernel, build from the repository root as an ordinary user:
 
 ```bash
 make -C "/lib/modules/$(uname -r)/build" M="$PWD/m2-hwmon" modules
@@ -37,6 +68,16 @@ On NixOS the tested build used [this derivation](m2-hwmon/default.nix) with the 
 boot.extraModulePackages = [ (config.boot.kernelPackages.callPackage ./m2-hwmon { }) ];
 boot.kernelModules = [ "minisforum_m2" ];
 ```
+
+## Measure your own machine
+
+After `bash sensors.sh` shows both fan inputs and `coretemp` package 0, record five minutes as an ordinary user. Use a new filename; shell redirection replaces existing files.
+
+```bash
+python3 fantrace.py record 300 > my-run.csv && python3 fantrace.py report my-run.csv
+```
+
+[fantrace.py](fantrace.py) finds chips by name, takes a first and last sample and aims for one-second spacing. It does not record wall time, process names or identifiers. Reads are sequential. A failed read stops the capture rather than inventing a stopped fan. Check the duration and gap count before comparing runs. Keep each window in its own file.
 
 ## Which fan am I hearing?
 
@@ -67,52 +108,6 @@ At 39°C the CPU blower can be stopped or turning near 1,920 RPM, depending on w
 
 **No validated manual curve on this firmware.** The driver intentionally has no writable `pwm*` controls. I couldn't verify a user-facing BIOS curve editor. Generic ACPI fan objects and trip points don't establish one. For routine use, leave automatic control enabled. If a later firmware exposes a documented profile, record the original, change only that profile locally, and verify both fans from rest, through load and back to idle. Recheck compatibility before relying on this module. Restore the original profile if response is worse.
 
-What happened when I tried to reduce cycling:
+A minimum of 30% held the already-running blower near 1,925 RPM for just over two minutes. It didn't prove the fan would start from rest. In a separate hot-start simulation, custom control took **54 updates** to reach the first normal duty versus **3–4** for factory control. That is why this repository ships a reader and no override daemon. [See the experiments, including what failed](docs/experiments.md).
 
-- Raising the start threshold to 45°C still gave five starts in five minutes. Lowering the stop threshold to 36°C also gave five starts in a separate test. Those are different workloads, not a controlled comparison.
-- Short pulses reached about 1,400 RPM. That doesn't establish startup torque. With the fan **already running**, a 30% minimum in the EC's custom table held a median 1,925 RPM for about 127 seconds. This removed stops during the trial, not the sound of the low step.
-- Custom mode uses a ten-sample mean and a single set of thresholds. Copying rising points loses the falling thresholds. In a hot-start replay from zero, the custom table took 54 controller updates to reach the first normal duty versus 3–4 stock. These are not seconds or measured spin-up times.
-
-The test didn't validate stall recovery, sustained load, suspend or reboot. I wouldn't run a daemon that overrides cooling, or assume continuous spinning extends bearing life. Avoid raw extended EC access: even a read via I2EC writes address selectors. To compare sound without changing control, listen a few seconds into a normal low-speed run while `fan2_input` is zero.
-
-## Beyond the fan
-
-| Source in the snapshot | Interpretation |
-| --- | --- |
-| [coretemp](https://docs.kernel.org/hwmon/coretemp.html) | Package and CPU cores, in millidegrees Celsius. Use the labels: core IDs may skip numbers. `temp*_crit` is a limit, not a reading. |
-| `thermal_zone*` | Check `type` before using `temp`. `x86_pkg_temp` can repeat package data. An ACPI zone is not necessarily a physical probe. |
-| `nvme` | `Composite` and numbered sensor channels in millidegrees Celsius. Don't assume a numbered sensor is the controller or NAND. |
-| `cpu*/cpufreq` and `thermal_throttle` | `scaling_cur_freq` in kHz; compare changes in throttle counts and total milliseconds. Package time can overlap across CPUs: don't sum it. |
-| [RAPL](https://docs.kernel.org/power/powercap/powercap.html) | Named energy domains in µJ. `constraint_*_power_limit_uw` is a limit in µW, not measured power. |
-
-Check the disk name with `lsblk -d -o NAME,TRAN,TYPE`. For an NVMe namespace such as `/dev/nvme0n1`, `sudo smartctl -A /dev/nvme0n1` (smartmontools) also shows wear and health information. Check other drives separately and avoid waking idle disks just to poll them.
-
-For average package watts, find `name=package-0` and take two readings of its `energy_uj` and `max_energy_range_uj` over a short timed interval. These can require root. Divide the increase in µJ by elapsed seconds and by 1,000,000. Add the range once if the counter wrapped once. Discard resets, reboots or gaps long enough for multiple wraps. This is not wall power. Don't sum a package with its subdomains.
-
-See the [Linux hwmon interface](https://docs.kernel.org/hwmon/sysfs-interface.html) for optional attributes and naming conventions.
-
-### Panther Lake telemetry
-
-The snapshot also lists Xe graphics and media clocks when the GPU reports active, NPU frequency and memory use, and Intel Platform Monitoring Technology (PMT) endpoint IDs and sizes. Reading graphics registers can wake the GPU. A suspended device isn't a measured zero. Wi-Fi can report no data; discard impossible ACPI values such as −273.3°C. I found no confirmed DIMM temperature.
-
-For subsystem temperatures, match **both** the GUID and size below, never the `telemN` index. This optional Bash example uses GNU `od` to read just the temperature window of the [Intel Panther Lake layout](https://github.com/intel/Intel-PMT/blob/2f82f708908214653fda460b8495939bc2e761de/xml/PTL/0/ptl_aggregator.xml#L1072-L1271). No match means no output. Do not use the other layout (`0x3086100`, 744 bytes) with these offsets.
-
-```bash
-for p in /sys/class/intel_pmt/telem*; do
-    [[ -r $p/guid && -r $p/size ]] || continue
-    [[ $(<"$p/guid") == 0x3086000 && $(<"$p/size") == 3352 ]] || continue
-    sudo od -An -v -j120 -N24 -tu1 "$p/telem"
-done
-```
-
-Read the 24 decimal bytes in order across line breaks. These are absolute offsets in the endpoint, not EC registers:
-
-| Offset | Temperature in °C |
-| --- | --- |
-| 120–123 | PCH, system agent, image processor, display engine |
-| 124–125 | VPU and media per XML; treat the assignment as provisional |
-| 126–127 | GPU minimum and maximum. The minimum sometimes reads zero. |
-| 128–141 | Seven min/max pairs: four performance cores, then three efficiency-core groups. Not individual readings for every core. |
-| 142–143 | Last-level cache minimum and maximum |
-
-Reject zero or implausible temperatures and inverted pairs. For example, `36 36 34 29 33 29 0 39` from this unit gives a PCH reading of 36°C and GPU maximum of 39°C. None is a substitute for the EC temperature.
+Tests: `python3 -B -m unittest -v`. For the N100 with an ITE Super I/O instead of this EC, see the [Beelink MINI S12 investigation](https://github.com/angristan/beelink-mini-s12-sensors).
