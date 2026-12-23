@@ -40,7 +40,7 @@ The **same** trace appears to have one, two or three starts. In an earlier gap-f
 
 ## What I tried
 
-The following are separate experiments. They aren't additional rows in the Turbo comparison. The control tests were temporary and returned to factory control; the repository contains no EC writer.
+The following are separate experiments. They aren't additional rows in the Turbo comparison. The control tests were temporary and returned to factory control; the [separate experimental writer](../experimental/README.md) adapts the pulse and warm-hold tests with different limits and recovery checks.
 
 | Hypothesis | Hardware observation | What it rules out |
 | --- | --- | --- |

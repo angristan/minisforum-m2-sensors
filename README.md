@@ -106,6 +106,8 @@ At 39°C the CPU blower can be stopped or turning near 1,920 RPM, depending on w
 
 ## Can I adjust the fans?
 
+**Experimental hardware writer:** [build the simulator or try a supervised fan test](experimental/README.md). There are separate full-speed pulses for each fan and a temporary 30% floor for an already-running CPU blower. The standalone C program uses raw I/O. The published version was tested in simulation, not on live hardware. Read the hazards and recovery steps first.
+
 **No validated manual curve on this firmware.** The driver intentionally has no writable `pwm*` controls. I couldn't verify a user-facing BIOS curve editor. Generic ACPI fan objects and trip points don't establish one. For routine use, leave automatic control enabled. If a later firmware exposes a documented profile, record the original, change only that profile locally, and verify both fans from rest, through load and back to idle. Recheck compatibility before relying on this module. Restore the original profile if response is worse.
 
 A minimum of 30% held the already-running blower near 1,925 RPM for just over two minutes. It didn't prove the fan would start from rest. In a separate hot-start simulation, custom control took **54 updates** to reach the first normal duty versus **3–4** for factory control. That is why this repository ships a reader and no override daemon. [See the experiments, including what failed](docs/experiments.md).
