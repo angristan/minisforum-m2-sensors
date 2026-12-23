@@ -1,0 +1,1 @@
+obj-m := minisforum_m2.o
